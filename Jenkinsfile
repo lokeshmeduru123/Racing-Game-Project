@@ -57,7 +57,7 @@ spec:
             REG_IP=$(getent hosts $REGISTRY | awk '{print $1}')
             if [ -z "$REG_IP" ]; then echo "Registry not found"; exit 1; fi
 
-            MANIFEST=k8s/app.yaml
+            MANIFEST=app.yaml
             [ -f "$MANIFEST" ] || MANIFEST=app.yaml
 
             sed "s|IMAGE_PLACEHOLDER|$REG_IP:80/web:$VERSION|" "$MANIFEST" | kubectl apply -f -
