@@ -54,7 +54,6 @@ spec:
       steps {
         container('kubectl') {
           sh '''
-            # The node cannot resolve cluster DNS names, so pull by the registry's IP
             REG_IP=$(getent hosts $REGISTRY | awk '{print $1}')
             if [ -z "$REG_IP" ]; then echo "Registry not found"; exit 1; fi
 
@@ -67,6 +66,7 @@ spec:
         }
       }
     }
+
     stage('Access application') {
       agent { label 'mac' }
       options { skipDefaultCheckout() }
@@ -92,6 +92,7 @@ spec:
         '''
       }
     }
+  }
 
   post {
     success { echo "Version ${env.VERSION} is live" }
