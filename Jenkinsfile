@@ -88,6 +88,23 @@ spec:
     }
   }
 
+    stage('Expose and test') {
+    steps {
+        sh '''
+            kubectl -n web rollout status deployment/web --timeout=120s
+
+            # stop the forward left over from the previous build
+            pkill -f "[k]ubectl.*port-forward.*svc/web" || true
+
+            # keep the new one running after the build ends
+            JENKINS_NODE_COOKIE=dontKillMe nohup kubectl -n web port-forward \
+              --address 0.0.0.0 svc/web 8081:80 > port-forward.log 2>&1 &
+
+            curl --fail --retry 10 --retry-delay 2 --retry-connrefused http://localhost:8081/
+        '''
+    }
+}
+
   post {
     success { echo "Version ${env.VERSION} is live" }
     failure { echo "Deployment of version ${env.VERSION} failed" }
