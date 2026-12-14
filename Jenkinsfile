@@ -1,119 +1,95 @@
+pipeline {
+  agent {
+    kubernetes {
+      yaml '''
 apiVersion: v1
-kind: Namespace
-metadata:
-  name: jenkins
----
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: jenkins
-  namespace: jenkins
----
-# Lets Jenkins start build agents as pods, only inside this namespace
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: jenkins-agents
-  namespace: jenkins
-rules:
-  - apiGroups: [""]
-    resources: ["pods", "pods/exec", "pods/log"]
-    verbs: ["create", "delete", "get", "list", "watch", "patch", "update"]
-  - apiGroups: [""]
-    resources: ["events"]
-    verbs: ["get", "list", "watch"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: jenkins-agents
-  namespace: jenkins
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: jenkins-agents
-subjects:
-  - kind: ServiceAccount
-    name: jenkins
-    namespace: jenkins
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: jenkins-home
-  namespace: jenkins
+kind: Pod
 spec:
-  accessModes: ["ReadWriteOnce"]
-  resources:
-    requests:
-      storage: 5Gi
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: jenkins
-  namespace: jenkins
-spec:
-  replicas: 1
-  strategy:
-    type: Recreate   # two Jenkins pods must never share one home directory
-  selector:
-    matchLabels:
-      app: jenkins
-  template:
-    metadata:
-      labels:
-        app: jenkins
-    spec:
-      serviceAccountName: jenkins
+  serviceAccountName: jenkins
+  containers:
+    - name: buildkit
+      image: moby/buildkit:latest
+      command: ["cat"]
+      tty: true
       securityContext:
-        fsGroup: 1000
-      containers:
-        - name: jenkins
-          image: my-jenkins:1.0
-          imagePullPolicy: IfNotPresent   # use the locally built image
-          ports:
-            - containerPort: 8080
-            - containerPort: 50000
-          resources:
-            requests:
-              cpu: 500m
-              memory: 1Gi
-            limits:
-              memory: 2Gi
-          volumeMounts:
-            - name: jenkins-home
-              mountPath: /var/jenkins_home
-          startupProbe:
-            httpGet: { path: /login, port: 8080 }
-            periodSeconds: 10
-            failureThreshold: 30
-          readinessProbe:
-            httpGet: { path: /login, port: 8080 }
-            periodSeconds: 10
-          livenessProbe:
-            httpGet: { path: /login, port: 8080 }
-            periodSeconds: 20
-            failureThreshold: 5
-      volumes:
-        - name: jenkins-home
-          persistentVolumeClaim:
-            claimName: jenkins-home
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: jenkins
-  namespace: jenkins
-spec:
-  type: NodePort
-  selector:
-    app: jenkins
-  ports:
-    - name: http
-      port: 8080
-      targetPort: 8080
-      nodePort: 32000
-    - name: agent
-      port: 50000
-      targetPort: 50000
+        privileged: true
+    - name: kubectl
+      image: alpine/k8s:1.35.3
+      command: ["cat"]
+      tty: true
+'''
+    }
+  }
+
+  parameters {
+    string(name: 'ROLLBACK_VERSION', defaultValue: '',
+           description: 'Leave empty to release a new version, or enter an old build number to redeploy it')
+  }
+
+  options { disableConcurrentBuilds() }
+
+  environment {
+    VERSION  = "${params.ROLLBACK_VERSION?.trim() ?: env.BUILD_NUMBER}"
+    REGISTRY = 'registry.kube-system.svc.cluster.local'
+  }
+
+  stages {
+    stage('Build and push image') {
+      when { expression { !params.ROLLBACK_VERSION?.trim() } }
+      steps {
+        container('buildkit') {
+          sh '''
+            sed -i "s/__VERSION__/$VERSION/g" index.html
+            buildctl-daemonless.sh build \
+              --frontend dockerfile.v0 \
+              --local context=. \
+              --local dockerfile=. \
+              --output type=image,name=$REGISTRY:80/web:$VERSION,push=true,registry.insecure=true
+          '''
+        }
+      }
+    }
+
+    stage('Deploy') {
+      steps {
+        container('kubectl') {
+          sh '''
+            REG_IP=$(getent hosts $REGISTRY | awk '{print $1}')
+            if [ -z "$REG_IP" ]; then echo "Registry not found"; exit 1; fi
+
+            MANIFEST=k8s/app.yaml
+            [ -f "$MANIFEST" ] || MANIFEST=app.yaml
+
+            sed "s|IMAGE_PLACEHOLDER|$REG_IP:80/web:$VERSION|" "$MANIFEST" | kubectl apply -f -
+            kubectl rollout status deployment/web -n web --timeout=180s
+          '''
+        }
+      }
+    }
+
+    stage('Access application') {
+      steps {
+        container('kubectl') {
+          sh '''
+            kubectl expose deployment web -n web --name=web-access --type=LoadBalancer \
+              --port=8081 --target-port=80 --dry-run=client -o yaml | kubectl apply -f -
+
+            curl -fsS --retry 5 --retry-delay 3 --retry-connrefused \
+              http://web-access.web.svc.cluster.local:8081 > /dev/null
+
+            echo "=============================================="
+            echo " Version $VERSION is deployed and responding"
+            echo " Open: http://localhost:8081"
+            echo " (needs 'minikube tunnel' running on your Mac)"
+            echo "=============================================="
+          '''
+        }
+      }
+    }
+  }
+
+  post {
+    success { echo "Version ${env.VERSION} is live" }
+    failure { echo "Deployment of version ${env.VERSION} failed" }
+  }
+}
