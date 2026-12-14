@@ -71,11 +71,25 @@ spec:
       steps {
         container('kubectl') {
           sh '''
+            # A second service on a fixed port; minikube tunnel exposes it on the Mac
+            kubectl expose deployment web -n web --name=web-access --type=LoadBalancer \
+              --port=8081 --target-port=80 --dry-run=client -o yaml | kubectl apply -f -
+
             curl -fsS --retry 5 --retry-delay 3 --retry-connrefused \
               http://web.web.svc.cluster.local -o live-page.html
-            echo "App is responding. To open it, run this on your Mac:"
-            echo "  kubectl port-forward -n web svc/web 8081:80"
-            echo "Then visit: http://localhost:8081"
+
+            IP=""
+            for i in 1 2 3 4 5 6; do
+              IP=$(kubectl get svc web-access -n web -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+              [ -n "$IP" ] && break
+              sleep 5
+            done
+
+            echo "=============================================="
+            echo " Version $VERSION is deployed"
+            echo " Open: http://localhost:8081"
+            [ -n "$IP" ] || echo " Tunnel not detected. On your Mac run: minikube tunnel"
+            echo "=============================================="
           '''
         }
         archiveArtifacts artifacts: 'live-page.html'
