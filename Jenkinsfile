@@ -55,7 +55,7 @@ spec:
       steps {
         container('kubectl') {
           sh '''
-            sed "s|IMAGE_PLACEHOLDER|$PULL_REPO:$VERSION|" k8s/app.yaml | kubectl apply -f -
+            sed "s|IMAGE_PLACEHOLDER|$PULL_REPO:$VERSION|" app.yaml | kubectl apply -f -
             kubectl rollout status deployment/web -n web --timeout=120s
           '''
         }
