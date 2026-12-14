@@ -68,28 +68,22 @@ spec:
     }
 
     stage('Access application') {
-      agent { label 'mac' }
-      options { skipDefaultCheckout() }
       steps {
-        sh '''
-          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
-          LOG="$HOME/jenkins-agent/web-url.log"
+        container('kubectl') {
+          sh '''
+            kubectl expose deployment web -n web --name=web-access --type=LoadBalancer \
+              --port=8081 --target-port=80 --dry-run=client -o yaml | kubectl apply -f -
 
-          pkill -f "minikube service web -n web" || true
-          JENKINS_NODE_COOKIE=dontKillMe nohup minikube service web -n web --url > "$LOG" 2>&1 &
+            curl -fsS --retry 5 --retry-delay 3 --retry-connrefused \
+              http://web-access.web.svc.cluster.local:8081 > /dev/null
 
-          URL=""
-          for i in $(seq 1 30); do
-            URL=$(grep -Eo 'http://127[.]0[.]0[.]1:[0-9]+' "$LOG" | head -1)
-            [ -n "$URL" ] && break
-            sleep 1
-          done
-          [ -n "$URL" ] || { cat "$LOG"; exit 1; }
-
-          curl -fsS --retry 5 --retry-delay 2 --retry-connrefused "$URL" > /dev/null
-          echo "Version $VERSION is deployed"
-          echo "Open: $URL"
-        '''
+            echo "=============================================="
+            echo " Version $VERSION is deployed and responding"
+            echo " Open: http://localhost:8081"
+            echo " (needs 'minikube tunnel' running on your Mac)"
+            echo "=============================================="
+          '''
+        }
       }
     }
   }
