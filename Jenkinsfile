@@ -68,34 +68,30 @@ spec:
       }
     }
     stage('Access application') {
+      agent { label 'mac' }
+      options { skipDefaultCheckout() }
       steps {
-        container('kubectl') {
-          sh '''
-            # A second service on a fixed port; minikube tunnel exposes it on the Mac
-            kubectl expose deployment web -n web --name=web-access --type=LoadBalancer \
-              --port=8081 --target-port=80 --dry-run=client -o yaml | kubectl apply -f -
+        sh '''
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+          LOG="$HOME/jenkins-agent/web-url.log"
 
-            curl -fsS --retry 5 --retry-delay 3 --retry-connrefused \
-              http://web.web.svc.cluster.local -o live-page.html
+          pkill -f "minikube service web -n web" || true
+          JENKINS_NODE_COOKIE=dontKillMe nohup minikube service web -n web --url > "$LOG" 2>&1 &
 
-            IP=""
-            for i in 1 2 3 4 5 6; do
-              IP=$(kubectl get svc web-access -n web -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
-              [ -n "$IP" ] && break
-              sleep 5
-            done
+          URL=""
+          for i in $(seq 1 30); do
+            URL=$(grep -Eo 'http://127[.]0[.]0[.]1:[0-9]+' "$LOG" | head -1)
+            [ -n "$URL" ] && break
+            sleep 1
+          done
+          [ -n "$URL" ] || { cat "$LOG"; exit 1; }
 
-            echo "=============================================="
-            echo " Version $VERSION is deployed"
-            echo " Open: http://localhost:8081"
-            [ -n "$IP" ] || echo " Tunnel not detected. On your Mac run: minikube tunnel"
-            echo "=============================================="
-          '''
-        }
-        archiveArtifacts artifacts: 'live-page.html'
+          curl -fsS --retry 5 --retry-delay 2 --retry-connrefused "$URL" > /dev/null
+          echo "Version $VERSION is deployed"
+          echo "Open: $URL"
+        '''
       }
     }
-  }
 
   post {
     success { echo "Version ${env.VERSION} is live" }
