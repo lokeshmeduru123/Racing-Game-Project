@@ -29,9 +29,8 @@ spec:
   options { disableConcurrentBuilds() }
 
   environment {
-    VERSION   = "${params.ROLLBACK_VERSION?.trim() ?: env.BUILD_NUMBER}"
-    PUSH_REPO = 'registry.kube-system.svc.cluster.local:80/web'
-    PULL_REPO = 'localhost:5000/web'
+    VERSION  = "${params.ROLLBACK_VERSION?.trim() ?: env.BUILD_NUMBER}"
+    REGISTRY = 'registry.kube-system.svc.cluster.local'
   }
 
   stages {
@@ -45,7 +44,7 @@ spec:
               --frontend dockerfile.v0 \
               --local context=. \
               --local dockerfile=. \
-              --output type=image,name=$PUSH_REPO:$VERSION,push=true,registry.insecure=true
+              --output type=image,name=$REGISTRY:80/web:$VERSION,push=true,registry.insecure=true
           '''
         }
       }
@@ -55,8 +54,15 @@ spec:
       steps {
         container('kubectl') {
           sh '''
-            sed "s|IMAGE_PLACEHOLDER|$PULL_REPO:$VERSION|" app.yaml | kubectl apply -f -
-            kubectl rollout status deployment/web -n web --timeout=120s
+            # The node cannot resolve cluster DNS names, so pull by the registry's IP
+            REG_IP=$(getent hosts $REGISTRY | awk '{print $1}')
+            if [ -z "$REG_IP" ]; then echo "Registry not found"; exit 1; fi
+
+            MANIFEST=k8s/app.yaml
+            [ -f "$MANIFEST" ] || MANIFEST=app.yaml
+
+            sed "s|IMAGE_PLACEHOLDER|$REG_IP:80/web:$VERSION|" "$MANIFEST" | kubectl apply -f -
+            kubectl rollout status deployment/web -n web --timeout=180s
           '''
         }
       }
